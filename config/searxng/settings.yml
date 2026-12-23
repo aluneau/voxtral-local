@@ -1,0 +1,13 @@
+# Local SearXNG used by the voice chat for web search. Secret key comes from SEARXNG_SECRET (voxtral.sh).
+use_default_settings: true
+general:
+  instance_name: "local-search"
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json
+server:
+  limiter: false
+  image_proxy: false
+  public_instance: false

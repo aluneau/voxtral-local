@@ -1,0 +1,7 @@
+/.venv/
+/models/
+/crispasr/
+/llama.cpp/
+/run/
+/voxtral.env
+__pycache__/

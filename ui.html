@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxtral at home</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#f6f5f2, #171716); --card: light-dark(#fff, #222220);
+  --fg: light-dark(#1d1d1b, #ecebe6); --dim: light-dark(#64625c, #a3a199); --line: light-dark(#d9d6ce, #3b3a36);
+  --accent: light-dark(#b8400a, #ff8a4c); --on: light-dark(#fff, #1d1d1b); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; display: grid; gap: 16px; }
+h1 { font-size: 24px; margin: 0; } h2 { font-size: 16px; margin: 0; }
+.dim { color: var(--dim); font-size: 14px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button, select, input[type=text] { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 8px 14px; }
+button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type=text] { flex: 1; min-width: 180px; } audio { width: 100%; }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; }
+#state { font-weight: 600; } #state.live::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); margin-right: 8px; }
+#talk div + div > .who:first-child { margin-top: 10px; }
+.q { font-weight: 600; } .who { color: var(--dim); font-size: 13px; font-weight: 400; }
+.roles { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 14px; color: var(--dim); }
+.roles dt { font-weight: 600; color: var(--fg); } .roles dd { margin: 0; } .error { color: light-dark(#b3261e, #ff8f86); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Voxtral at home</h1><div class="dim">An experiment. Everything runs on your own computer: your voice never leaves your network.</div></header>
+
+  <section>
+    <h2>Talk</h2>
+    <div class="row">
+      <button class="main" id="start">Start talking</button>
+      <select id="language" aria-label="Language"><option value="fr">French</option><option value="en">English</option></select>
+      <select id="mind" aria-label="Who answers"><option value="Voxtral">Fast: Voxtral answers</option></select>
+      <select id="voice" aria-label="Voice"><option value="female">Female voice</option><option value="male">Male voice</option></select>
+      <label><input type="checkbox" id="web" checked> Web access</label>
+      <input type="text" id="city" aria-label="Your city" placeholder="Your city, for weather" autocomplete="off" style="flex: 0 1 200px">
+      <span id="state" role="status"></span><span class="dim" id="delay"></span>
+    </div>
+    <div class="dim">Just speak: it answers when you pause. Talk over it to interrupt. With web access, only the city or the search words go online.</div>
+    <dl class="roles">
+      <dt>Silero VAD</dt><dd>detects when you start and stop talking (in this page)</dd>
+      <dt>Voxtral</dt><dd>listens and writes down what you said</dd>
+      <dt id="who">Voxtral</dt><dd>decides whether to look something up, and writes the answer</dd>
+      <dt>Voxtral TTS</dt><dd>reads the answer aloud</dd>
+    </dl>
+    <div class="text" id="talk"></div>
+  </section>
+
+  <section>
+    <h2>Use a recording</h2>
+    <div class="row">
+      <input type="file" id="file" accept="audio/*,video/*" aria-label="Recording">
+      <button id="transcribe">Write it down</button>
+    </div>
+    <form class="row" id="ask">
+      <input type="text" id="question" aria-label="Question" placeholder="Or ask something: summarize this in three points" autocomplete="off">
+      <button>Ask</button>
+    </form>
+    <div class="text" id="result"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const post = async (url, body, signal) => {
+  const form = body instanceof FormData;
+  const r = await fetch(url, {method: 'POST', signal, body: form ? body : JSON.stringify(body),
+    headers: form ? {} : {'Content-Type': 'application/json'}});
+  if (!r.ok) throw new Error(JSON.parse(await r.text()).detail);
+  return r;
+};
+
+// ---------- Settings ----------
+fetch('/health').then(r => r.json()).then(h => {
+  if (h.smart) $('mind').add(new Option('Smart: Gemma answers', 'Gemma'));
+  for (const id of ['language', 'mind', 'voice', 'city']) {  // remembered by the browser
+    const saved = localStorage.getItem(id);
+    if (saved && ($(id).type === 'text' || [...$(id).options].some(o => o.value === saved))) $(id).value = saved;
+    $(id).addEventListener('change', () => localStorage.setItem(id, $(id).value));
+  }
+  $('mind').onchange = () => $('who').textContent = $('mind').value;
+  $('mind').onchange();
+});
+
+// ---------- Use a recording ----------
+async function useRecording(work) {
+  if (!$('file').files.length) { $('result').textContent = 'Choose a file first.'; return; }
+  $('result').textContent = 'Listening…';
+  try { $('result').textContent = await work($('file').files[0]) || '(no speech found)'; }
+  catch (e) { $('result').textContent = 'Error: ' + e.message; }
+}
+$('transcribe').onclick = () => useRecording(async file => {
+  const form = new FormData(); form.append('file', file);
+  return (await (await post('/v1/audio/transcriptions', form)).json()).text;
+});
+$('ask').onsubmit = e => {
+  e.preventDefault();
+  useRecording(async file => {
+    const url = await new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(file); });
+    const content = [{type: 'input_audio', input_audio: {data: url.split(',')[1]}}, {type: 'text', text: $('question').value}];
+    return (await (await post('/v1/chat/completions', {messages: [{role: 'user', content}]})).json()).choices[0].message.content;
+  });
+};
+
+// ---------- Talk ----------
+// Voice detection (here) -> /v1/talk (the answer, sentence by sentence) -> /v1/audio/speech (the voice of each sentence)
+const PAUSE_MS = 600;   // silence that ends your turn
+const EARLY_MS = 250;   // silence after which the answer is prepared. It is dropped if you go on talking
+const LONG_MS = 3500;   // a lookup longer than this gets a second waiting phrase
+const MAX_TURNS = 8;    // exchanges sent with each question: the memory of the conversation
+const LOOKUPS = {WEATHER: ['Weather', 'Open-Meteo'], NEWS: ['Headlines', 'Google News'], SEARCH: ['Web search', 'SearXNG']};
+// Said while something is looked up. "Mmmh…" alone comes out as gibberish: a hesitation must start a phrase.
+const WAIT = {
+  fr: ['Mmh, je regarde.', 'Euh… je regarde.', 'Euh, attends, je cherche.', 'Alors… je regarde ça.', 'Voyons voir…',
+       'Bonne question, je cherche.', 'Attends, je vérifie.', 'Une seconde, je regarde.', 'Je fais une recherche.'],
+  en: ['Hmm, let me check.', 'Let me search about this.', 'Let me look that up.', 'Good question, let me see.',
+       "One second, I'm checking.", 'Hmm, let me see.'],
+};
+const STILL_WAITING = {fr: ['Encore une petite seconde.', 'Je lis ce que je trouve.'],
+                       en: ['Almost there.', 'Just one more second.', "I'm reading what I found."]};
+
+let audio = null, detector = null;             // while talking
+let frames = [], speaking = false, silence = 0;
+let turn = null;                               // the answer being prepared or spoken
+let history = [], unanswered = [];             // past exchanges; recordings that got no answer yet
+let wait = null, stillWaiting = null;
+
+const state = text => { $('state').textContent = text; $('state').classList.toggle('live', !!text); };
+function line(box, cls, text) {
+  const el = document.createElement('div'); el.className = cls; el.textContent = text;
+  box.append(el); $('talk').scrollTop = $('talk').scrollHeight; return el;
+}
+const loadScript = src => new Promise((ok, no) => {
+  const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('cannot load ' + src));
+  document.head.append(s);
+});
+const speech = (text, signal) => post('/v1/audio/speech', {input: text, language: $('language').value, voice: $('voice').value}, signal)
+  .then(r => r.arrayBuffer()).then(b => audio.decodeAudioData(b));
+
+// Prepares phrases in advance. Returns a function that gives them in random order, never the same twice in a row.
+function shuffled(texts) {
+  const sounds = []; let last = null;
+  (async () => { for (const t of texts) sounds.push(await speech(t)); })().catch(() => {});
+  return () => {
+    const others = sounds.filter(s => s !== last);
+    return last = others[Math.floor(Math.random() * others.length)] ?? last;
+  };
+}
+
+$('start').onclick = async () => {
+  if (detector) {
+    interrupt(); detector.destroy(); detector = null; audio.close(); state('');
+    $('start').textContent = 'Start talking'; $('language').disabled = $('voice').disabled = false;
+    return;
+  }
+  if (!navigator.mediaDevices) { state(`The microphone needs https: open https://${location.hostname}:8443/`); return; }
+  $('start').disabled = true; state('Starting…');
+  try {
+    audio = new AudioContext(); audio.resume();  // must be created in the click, or phones keep it silent
+    if (!window.vad) { await loadScript('/vad/ort.wasm.min.js'); await loadScript('/vad/bundle.min.js'); }
+    detector = await vad.MicVAD.new({
+      model: 'v5', baseAssetPath: '/vad/', onnxWASMBasePath: '/vad/',
+      ortConfig: ort => { ort.env.logLevel = 'error'; ort.env.wasm.numThreads = 1; },
+      positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.35, redemptionMs: PAUSE_MS, preSpeechPadMs: 300, minSpeechMs: 250,
+      onFrameProcessed: (p, frame) => onFrame(p.isSpeech, frame),
+      onSpeechRealStart: () => { interrupt(); speaking = true; silence = 0; state('Listening…'); },
+      onSpeechEnd: samples => {
+        speaking = false; frames = [];
+        if (!turn) answer(samples, PAUSE_MS);
+        turn.confirm();
+      },
+    });
+    wait = shuffled(WAIT[$('language').value]); stillWaiting = shuffled(STILL_WAITING[$('language').value]);
+    history = []; unanswered = []; frames = []; $('talk').replaceChildren();
+    $('start').textContent = 'Stop'; $('language').disabled = $('voice').disabled = true; state('Speak now');
+  } catch (e) { detector = null; state('Could not start: ' + e.message); }
+  $('start').disabled = false;
+};
+
+// Every 32 ms. After a short silence, the answer is prepared without showing it, to save time.
+function onFrame(speech, frame) {
+  frames.push(frame.slice());
+  if (!speaking) { frames = frames.slice(-20); return; }
+  if (speech >= 0.5) { silence = 0; if (turn?.draft) interrupt(); return; }
+  if (speech < 0.35) silence += 32;
+  if (!turn && silence >= EARLY_MS) {
+    const samples = new Float32Array(frames.length * frame.length);
+    frames.forEach((f, i) => samples.set(f, i * frame.length));
+    answer(samples, silence);
+  }
+}
+
+// Stops the current answer. What was already spoken stays in the conversation. If nothing was, your words are
+// kept and sent with the next ones.
+function interrupt() {
+  const t = turn; turn = null;
+  if (!t) return;
+  t.abort.abort(); t.sounds.forEach(s => s.stop());
+  if (t.draft) unanswered = t.before;
+  else if (t.spoken) { t.answer.textContent = t.spoken + '…'; remember(t, t.spoken + '…'); }
+  else { unanswered = t.recordings; t.box.remove(); }
+}
+function remember(t, text) {
+  history.push({user: t.heard, assistant: text, lookups: t.lookups}); history = history.slice(-MAX_TURNS);
+}
+
+async function answer(samples, silentFor) {
+  const quietSince = performance.now() - silentFor, mind = $('mind').value;
+  const recording = vad.utils.arrayBufferToBase64(vad.utils.encodeWAV(samples, 1, 16000, 1, 16));
+  const t = turn = {draft: true, before: unanswered, recordings: [...unanswered, recording], abort: new AbortController(),
+    sounds: [], lookups: [], heard: '', spoken: '', answer: null, box: document.createElement('div'), state: 'Thinking…'};
+  unanswered = [];
+  const mine = () => turn === t;
+  const show = text => { t.state = text; if (!t.draft) state(text); };
+  const confirmed = new Promise(ok => t.confirm = () => { t.draft = false; $('talk').append(t.box); state(t.state); ok(); });
+
+  // Sounds are fetched right away, and played one after the other once your turn is really over.
+  let playing = confirmed, end = 0, finished = null;
+  const play = (sound, words) => playing = playing.then(async () => {
+    const buffer = await sound; if (!mine() || !buffer) return;
+    const s = audio.createBufferSource(); s.buffer = buffer; s.connect(audio.destination);
+    if (!end) $('delay').textContent = `answered in ${((performance.now() - quietSince) / 1000).toFixed(1)} s`;
+    const start = Math.max(end, audio.currentTime); end = start + buffer.duration;
+    finished = new Promise(ok => s.onended = ok); s.start(start); t.sounds.push(s);
+    if (words) setTimeout(() => { if (mine()) { t.spoken += words; state('Speaking…'); } }, (start - audio.currentTime) * 1000);
+  });
+
+  line(t.box, 'who', 'You, written down by Voxtral');
+  const you = line(t.box, 'q', '🎤 …');
+  let text = '';
+  try {
+    const r = await post('/v1/talk', {audio: t.recordings, history, language: $('language').value, web: $('web').checked,
+      city: $('city').value, smart: mind === 'Gemma'}, t.abort.signal);
+    for await (const event of events(r)) {
+      if (!mine()) return;
+      if (event.error) throw new Error(event.error);
+      if ('heard' in event) { t.heard = event.heard; you.textContent = '🎤 ' + (event.heard || '(nothing heard)'); }
+      if (event.found) t.lookups.push(event.found);
+      if (event.lookup) {
+        const [what, source] = LOOKUPS[event.lookup.kind];
+        line(t.box, 'who', `${what}: ${event.lookup.query || 'today'} (chosen by ${mind}, from ${source})`);
+        show('Looking it up…'); play(wait());
+        clearTimeout(t.timer); t.timer = setTimeout(() => { if (mine() && !t.draft && !text) play(stillWaiting()); }, LONG_MS);
+      }
+      if (event.content) {
+        t.answer ??= (line(t.box, 'who', `${mind}, read aloud by Voxtral TTS`), line(t.box, '', ''));
+        text += event.content; t.answer.textContent = text.trim(); $('talk').scrollTop = $('talk').scrollHeight;
+        if (/[\p{L}\p{N}]/u.test(event.content)) {
+          const sound = speech(event.content.trim(), t.abort.signal); sound.catch(() => {});
+          play(sound, event.content);
+        }
+      }
+    }
+    await playing; await finished;
+  } catch (e) {
+    await confirmed;
+    if (mine()) line(t.box, 'error', 'Error: ' + e.message);
+  }
+  if (!mine()) return;
+  turn = null; if (text) remember(t, text.trim());
+  state('Your turn');
+}
+
+// The events of /v1/talk, one JSON object per "data:" line.
+async function* events(response) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  for (let rest = '';;) {
+    const {done, value} = await reader.read(); if (done) return;
+    const lines = (rest + value).split('\n'); rest = lines.pop();
+    for (const l of lines) if (l.startsWith('data: ')) yield JSON.parse(l.slice(6));
+  }
+}
+</script>
+</body>
+</html>
